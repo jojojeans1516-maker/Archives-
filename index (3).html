@@ -1,0 +1,95 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>ARCHIVIA 3D</title>
+<meta name="claude:search" content="ARCHIVIA 3D est un classeur de documents en forme d’armoire 3D à tiroirs. On y range, cherche et suit des fichiers gardés sur son appareil.">
+<link rel="manifest" href="manifest.webmanifest">
+<style>
+:root{--bg:#e9ecee;--pan:#fff;--ink:#1d2429;--mut:#5b666e;--line:#cbd2d7;--acc:#8a4f1d;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#171d21;--pan:#222a30;--ink:#eef1f3;--mut:#a5b0b8;--line:#3a454d;--acc:#e0a064;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#171d21;--pan:#222a30;--ink:#eef1f3;--mut:#a5b0b8;--line:#3a454d;--acc:#e0a064;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
+header,.bar{display:flex;flex-wrap:wrap;gap:8px;padding:10px;align-items:center}h1{font:700 22px Georgia,serif;margin:0 auto 0 0}
+button,input,select{font:inherit;color:var(--ink);background:var(--pan);border:1px solid var(--line);border-radius:6px;padding:7px 10px;max-width:100%}button{cursor:pointer}.p{border-color:var(--acc);color:var(--acc);font-weight:600}
+main{display:grid;grid-template-columns:1fr 360px;gap:10px;padding:0 10px 10px}@media(max-width:760px){main{grid-template-columns:1fr}}
+#scene{height:68vh;touch-action:none}canvas{display:block}#list{display:none;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;align-content:start}
+aside{background:var(--pan);border-top:3px solid var(--acc);padding:12px;min-width:0}h2{font:700 18px Georgia,serif;margin:0 0 8px}
+.d{border-bottom:1px solid var(--line);padding:8px 0;overflow-wrap:anywhere}.d button{padding:3px 7px;font-size:13px;margin:4px 3px 0 0}small{color:var(--mut)}
+#msg{padding:0 10px;min-height:22px;color:var(--acc)}#view img{max-width:100%}pre{white-space:pre-wrap;max-height:240px;overflow:auto}
+</style></head><body>
+<header><h1>ARCHIVIA 3D</h1><button id="help">Aide</button><button id="theme">Clair / sombre</button><button id="mode">Vue liste</button></header>
+<div class="bar"><input id="q" type="search" placeholder="Chercher un document ou un tiroir"><button data-v="fav">Favoris</button><button data-v="trash">Corbeille</button><button data-v="due">Échéances</button><button data-v="hist">Historique</button><button id="add" class="p">Créer un tiroir</button><select id="style" aria-label="Style de l’armoire"><option value="0">Armoire bois et noir</option><option value="1">Armoire métal</option><option value="2">Armoire blanche</option></select></div>
+<div id="msg" role="status"></div>
+<main><div><div id="scene"></div><div id="list"></div></div><aside id="side"></aside></main>
+<input type="file" id="files" multiple hidden>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=s=>document.querySelector(s),esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const names='Dossiers Clients,Ressources Humaines,Archives,Factures,Marketing,Communication,Contrats,Ventes,Planning,Projets,Comptabilité,Budget,Rapports,Administration,Divers,Études,Design,Qualité,Partenaires,Fournisseurs,Stocks,Événements,Informatique,Logistique,Suivi,Stratégie,Notes'.split(',');
+let S={drawers:names.map((n,i)=>({id:'t'+i,name:n,color:'#b06c32'})),docs:[],hist:[],style:0},cur=null,view='home',db,open={},born={};
+const say=t=>$('#msg').textContent=t;
+function save(t){if(t){S.hist.unshift({t,d:Date.now()});S.hist.length=Math.min(S.hist.length,40);say(t)}
+ if(!db)return say('Attention : sauvegarde impossible dans ce navigateur.');
+ try{const x=db.transaction('s','readwrite');x.objectStore('s').put(S,'S');x.onerror=x.onabort=()=>say('Sauvegarde échouée : espace insuffisant ?')}catch(e){say('Sauvegarde échouée.')}}
+/* 3D */
+let R,cam,scene,group,meshes=[];
+function tex(n,c,st){const k=document.createElement('canvas');k.width=384;k.height=128;const g=k.getContext('2d');g.fillStyle=st==1?'#8d979e':st==2?'#f3f3f0':c;g.fillRect(0,0,384,128);
+ if(st==0){g.strokeStyle='#0002';for(let y=3;y<128;y+=7){g.beginPath();g.moveTo(0,y);g.bezierCurveTo(130,y+5,250,y-5,384,y+2);g.stroke()}}
+ g.fillStyle='#fff';g.fillRect(62,20,260,52);g.strokeStyle='#999';g.strokeRect(66,24,252,44);g.fillStyle='#111';g.font='bold 27px sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(n,192,47,240);g.fillStyle='#111';g.fillRect(142,87,100,22);return new THREE.CanvasTexture(k)}
+const box=(w,h,d,c,x,y,z,p)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshStandardMaterial({color:c,roughness:.6}));m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;p.add(m);return m};
+function build(){if(!R)return;group.traverse(o=>{if(o.geometry)o.geometry.dispose();[].concat(o.material||[]).forEach(m=>{m.map&&m.map.dispose();m.dispose()})});group.clear();meshes=[];
+ const n=Math.max(1,Math.ceil(S.drawers.length/3)),H=n*1.05,frame=['#22262a','#5d676e','#d9d9d4'][S.style];
+ box(9.5,H+.3,.15,frame,0,0,-.9,group);box(.15,H+.3,1.9,frame,-4.72,0,0,group);box(.15,H+.3,1.9,frame,4.72,0,0,group);box(9.6,.15,1.9,frame,0,H/2+.15,0,group);box(9.6,.15,1.9,frame,0,-H/2-.15,0,group);
+ S.drawers.forEach((d,i)=>{const g=new THREE.Group();g.position.set((i%3-1)*3.1,H/2-.525-Math.floor(i/3)*1.05,0);g.userData.id=d.id;
+  box(2.9,.08,1.7,'#7a5533',0,-.42,0,g);box(.06,.6,1.7,'#7a5533',-1.4,-.15,0,g);box(.06,.6,1.7,'#7a5533',1.4,-.15,0,g);
+  const f=box(3,.97,.12,'#fff',0,0,.9,g);f.material.map=tex(d.name,d.color,S.style);
+  const c=Math.min(8,S.docs.filter(x=>x.drawer==d.id&&!x.del).length);for(let j=0;j<c;j++)box(2.5,.55,.04,'#eadfc4',0,-.08,.6-j*.18,g);
+  if(born[d.id])g.scale.setScalar(.01);group.add(g);meshes.push(g)});
+ box(1,.8,1,'#eee',-3,H/2+.62,0,group);const l=new THREE.Mesh(new THREE.IcosahedronGeometry(.85,1),new THREE.MeshStandardMaterial({color:'#2f7a3a',flatShading:true}));l.position.set(-3,H/2+1.6,0);group.add(l);
+ const s=new THREE.Mesh(new THREE.SphereGeometry(.7,24,16),new THREE.MeshStandardMaterial({color:'#1c2f4a',metalness:.5,roughness:.3}));s.position.set(.2,H/2+1.05,0);group.add(s);box(.8,.12,.8,'#c9a24b',.2,H/2+.28,0,group);
+ ['#222','#a33','#246'].forEach((c,i)=>box(1.3,.2,.9,c,3,H/2+.34+i*.21,0,group));fit()}
+function fit(){const e=$('#scene'),w=e.clientWidth,h=e.clientHeight;if(!w)return;R.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix();const H=Math.ceil(S.drawers.length/3)*1.05+2.6,t=Math.tan(.3);cam.position.set(0,.8,Math.max(H/2/t,5.1/t/cam.aspect)+1.5);cam.lookAt(0,.5,0)}
+function init3d(){try{R=new THREE.WebGLRenderer({antialias:true,alpha:true})}catch(e){R=null;toggle();return say('3D indisponible : vue liste affichée.')}
+ R.setPixelRatio(Math.min(2,devicePixelRatio));R.shadowMap.enabled=true;$('#scene').append(R.domElement);scene=new THREE.Scene();cam=new THREE.PerspectiveCamera(34.4,1,.1,500);group=new THREE.Group();scene.add(group,new THREE.HemisphereLight('#fff','#665544',.85));const L=new THREE.DirectionalLight('#fff3df',.6);L.position.set(6,10,9);L.castShadow=true;Object.assign(L.shadow.camera,{left:-12,right:12,top:14,bottom:-14});scene.add(L);
+ let x=null,m=0;const el=R.domElement;el.onpointerdown=e=>{x=e.clientX;m=0};el.onpointermove=e=>{if(x===null)return;const d=e.clientX-x;x=e.clientX;m+=Math.abs(d);group.rotation.y=Math.max(-.7,Math.min(.7,group.rotation.y+d*.006))};
+ el.onpointercancel=()=>x=null;el.onpointerup=e=>{x=null;if(m>6)return;const r=el.getBoundingClientRect(),ray=new THREE.Raycaster();ray.setFromCamera({x:(e.clientX-r.left)/r.width*2-1,y:-(e.clientY-r.top)/r.height*2+1},cam);let o=ray.intersectObjects(group.children,true)[0];o=o&&o.object;while(o&&!o.userData.id)o=o.parent;if(o)pick(o.userData.id)};
+ addEventListener('resize',fit);(function loop(){requestAnimationFrame(loop);meshes.forEach(g=>{const i=g.userData.id;g.position.z+=((open[i]?1.5:0)-g.position.z)*.12;g.scale.x+=(1-g.scale.x)*.1;g.scale.y=g.scale.z=g.scale.x;if(g.scale.x>.99)delete born[i]});R.render(scene,cam)})()}
+/* interface */
+function pick(id){cur=id;view='drawer';open={[id]:1};render()}
+const dn=id=>(S.drawers.find(d=>d.id==id)||{}).name||'Tiroir supprimé';
+const late=d=>d.due&&(new Date(d.due)-Date.now())<7*864e5;
+function row(d){const b=(a,t)=>`<button data-a="${a}" data-id="${d.id}">${t}</button>`;return `<div class="d"><b>${d.fav?'★ ':''}${esc(d.name)}</b><br><small>${esc(dn(d.drawer))}, ${(d.size/1024).toFixed(0)} Ko, ${new Date(d.date).toLocaleDateString('fr')}${d.note?'<br>Note : '+esc(d.note):''}</small><br>${d.del?b('rest','Restaurer')+b('kill','Supprimer définitivement'):b('see','Aperçu')+(self===top?b('dl','Télécharger'):'')+b('fav','Favori')+b('ren','Renommer')+b('note','Note')+b('del','Supprimer')+`<br><small>Échéance</small> <input type="date" data-due="${d.id}" value="${d.due||''}"><br><small>Déplacer</small> <select data-mv="${d.id}">${S.drawers.map(t=>`<option value="${t.id}"${t.id==d.drawer?' selected':''}>${esc(t.name)}</option>`).join('')}</select>`}</div>`}
+function render(){const q=$('#q').value.trim().toLowerCase(),live=S.docs.filter(d=>!d.del),a=$('#side');let h='',l;
+ if(q){l=live.filter(d=>(d.name+(d.note||'')+dn(d.drawer)+new Date(d.date).toLocaleDateString('fr')).toLowerCase().includes(q));h='<h2>Résultats</h2>'+S.drawers.filter(t=>t.name.toLowerCase().includes(q)).map(t=>`<button data-go="${t.id}">${esc(t.name)}</button>`).join(' ')}
+ else if(view=='drawer'){const t=S.drawers.find(x=>x.id==cur);l=live.filter(d=>d.drawer==cur).sort((a,b)=>a.name.localeCompare(b.name));h=`<h2>${esc(t.name)}</h2><button class="p" data-a="imp">Ajouter des documents</button> <button data-a="close">Fermer</button><p><input id="tn" value="${esc(t.name)}" aria-label="Nom du tiroir"> <button data-a="tren">Renommer</button></p><input type="color" id="tc" value="${t.color}" aria-label="Couleur (style bois)"> <button data-a="tdel">Supprimer le tiroir</button>`}
+ else if(view=='fav'){l=live.filter(d=>d.fav);h='<h2>Favoris</h2>'}else if(view=='trash'){l=S.docs.filter(d=>d.del);h='<h2>Corbeille</h2>'}
+ else if(view=='due'){l=live.filter(d=>d.due).sort((a,b)=>a.due.localeCompare(b.due));h='<h2>Échéances</h2>'}
+ else if(view=='hist'){h='<h2>Historique</h2>'+(S.hist.map(x=>`<div class="d">${esc(x.t)}<br><small>${new Date(x.d).toLocaleString('fr')}</small></div>`).join('')||'Aucune action.')}
+ else{const n=live.filter(late).length;h=`<h2>Bienvenue</h2><p>Touchez un tiroir pour l’ouvrir, puis ajoutez vos documents.</p><p>${S.drawers.length} tiroirs<br>${live.length} documents<br>${live.filter(d=>d.fav).length} favoris<br>${(S.docs.reduce((s,d)=>s+d.size,0)/1048576).toFixed(2)} Mo utilisés</p>${n?`<p class="p"><b>Rappel :</b> ${n} échéance(s) dépassée(s) ou dans moins de 7 jours.</p>`:''}`}
+ a.innerHTML=h+(l?l.map(row).join('')||'<p>Aucun document ici.</p>':'')+'<div id="view"></div>';
+ $('#list').innerHTML=S.drawers.map(t=>`<button data-go="${t.id}">${esc(t.name)}</button>`).join('')}
+function toggle(){const l=$('#list'),on=l.style.display!='grid';l.style.display=on?'grid':'none';$('#scene').style.display=on?'none':'block';$('#mode').textContent=on?'Vue 3D':'Vue liste';if(!on&&R)fit()}
+function refresh(){build();render()}
+let armed='';function sure(e){const k=e.dataset.a+e.dataset.id;if(armed==k){armed='';return true}armed=k;e.textContent='Confirmer ?';return false}
+document.onclick=e=>{const b=e.target.closest('button');if(!b)return;const{a,id,go,v}=b.dataset,d=S.docs.find(x=>x.id==id);
+ if(go){$('#q').value='';return pick(go)}if(v){view=v;open={};$('#q').value='';return render()}
+ if(a=='imp')return $('#files').click();if(a=='close'){view='home';open={};return render()}
+ if(a=='tren'){const n=$('#tn').value.trim();if(!n)return say('Saisissez un nom.');S.drawers.find(t=>t.id==cur).name=n;save('Tiroir renommé : '+n)}
+ else if(a=='tdel'){if(S.docs.some(x=>x.drawer==cur))return say('Videz d’abord ce tiroir (documents et corbeille).');if(!sure(b))return;S.drawers=S.drawers.filter(t=>t.id!=cur);view='home';save('Tiroir supprimé')}
+ else if(a=='see'){const o=$('#view');if(d.blob.type.startsWith('image/')){const r=new FileReader;r.onload=()=>o.innerHTML=`<img alt="" src="${r.result}">`;r.readAsDataURL(d.blob)}else if(/text|json|csv/.test(d.blob.type))d.blob.text().then(t=>o.innerHTML='<pre>'+esc(t.slice(0,4000))+'</pre>');else o.textContent='Aperçu disponible pour les images et les textes seulement.';return o.scrollIntoView()}
+ else if(a=='dl'){const u=URL.createObjectURL(d.blob),x=document.createElement('a');x.href=u;x.download=d.name;x.click();return setTimeout(()=>URL.revokeObjectURL(u),1000)}
+ else if(a=='fav'){d.fav=!d.fav;save('Favori mis à jour : '+d.name)}
+ else if(a=='ren'||a=='note'){const k=a=='ren'?'name':'note',i=document.createElement('input');i.value=d[k]||'';i.placeholder='Entrée pour valider';i.onkeydown=ev=>{if(ev.key=='Enter'){if(k=='name'&&!i.value.trim())return;d[k]=i.value.trim();save('Document modifié : '+d.name);refresh()}};b.after(i);return i.focus()}
+ else if(a=='del'){if(!sure(b))return;d.del=1;save('Mis à la corbeille : '+d.name)}
+ else if(a=='rest'){d.del=0;if(!S.drawers.some(t=>t.id==d.drawer))d.drawer=S.drawers[0].id;save('Restauré : '+d.name)}
+ else if(a=='kill'){if(!sure(b))return;S.docs=S.docs.filter(x=>x!=d);save('Supprimé définitivement : '+d.name)}
+ else return;refresh()};
+$('#side').onchange=e=>{const t=e.target,d=S.docs.find(x=>x.id==(t.dataset.due||t.dataset.mv));if(d){if(t.dataset.due)d.due=t.value;else d.drawer=t.value;save('Document mis à jour : '+d.name)}else if(t.id=='tc'){S.drawers.find(x=>x.id==cur).color=t.value;save('Couleur modifiée')}else return;refresh()};
+$('#files').onchange=async e=>{const into=cur;let n=0,dup=0;for(const f of e.target.files){const buf=await f.arrayBuffer(),hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',buf))].join('.');if(S.docs.some(d=>d.hash==hash)){dup++;continue}S.docs.push({id:'d'+Date.now()+Math.random().toString(36).slice(2),name:f.name,size:f.size,date:Date.now(),drawer:into,hash,blob:f});n++}e.target.value='';save(n+' document(s) ajouté(s)'+(dup?`, ${dup} doublon(s) ignoré(s), déjà présents (voir aussi la corbeille)`:''));refresh()};
+$('#add').onclick=()=>{const id='t'+Date.now();S.drawers.push({id,name:'Nouveau tiroir',color:'#b06c32'});born[id]=1;save('Tiroir créé');build();pick(id)};
+$('#q').oninput=render;$('#mode').onclick=toggle;$('#style').onchange=e=>{S.style=+e.target.value;save('Style modifié');refresh()};
+$('#help').onclick=()=>{view='help';open={};$('#q').value='';render();$('#side').innerHTML='<h2>Aide</h2><p>1. Touchez un tiroir.</p><p>2. Ajoutez un ou plusieurs documents.</p><p>3. Donnez une échéance ou une note.</p><p>Glissez l’armoire pour la tourner. Les fichiers restent sur cet appareil.</p>'};
+$('#theme').onclick=()=>{const r=document.documentElement,dark=r.dataset.theme?r.dataset.theme=='dark':matchMedia('(prefers-color-scheme:dark)').matches;r.dataset.theme=dark?'light':'dark'};
+let started=0;function start(){if(started++)return;$('#style').value=S.style;if(window.THREE)init3d();else{toggle();say('3D non chargée : vue liste affichée.')}refresh()}
+try{const q=indexedDB.open('archivia',1);q.onupgradeneeded=()=>q.result.createObjectStore('s');q.onsuccess=()=>{db=q.result;const g=db.transaction('s').objectStore('s').get('S');g.onsuccess=()=>{if(g.result)S=g.result;start()};g.onerror=()=>{db=null;start()}};q.onerror=start}catch(e){start()}
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script></body></html>
